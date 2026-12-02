@@ -294,7 +294,7 @@ const ENGLISH_TEXT = {
   "⚡ 活力・資産": "⚡ Vibrancy.",
   "⚡ 第": "⚡ Article",
   "⚡ 能量/家境": "⚡ Energy/home",
-  "⚡ 跳过演出": "⚡ Skip performances",
+  "⚡ 跳过演出": "⚡ Skip animation",
   "⛰️ 偏远大山深处 · 留守务农家庭": "⛰️ . ..in the deep mountains, to stay in the farming family.",
   "⛰️ 偏远深山村落 (困苦难度)": "⛰️ ♪ Far and deep ♪)",
   "✅ 成功导入家族演化档案！": "✅ Successfully imported family evolution files!",

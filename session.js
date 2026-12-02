@@ -1,4 +1,4 @@
-const GAME_VERSION = '14.1.0';
+const GAME_VERSION = '14.2.0';
 const SAVE_KEY = 'oneIn46B_session';
 const SAVE_VERSION = 1;
 const ORGAN_KEYS = ['jaws', 'armor', 'lungs', 'senses', 'locomotion', 'crest'];
@@ -114,6 +114,7 @@ function saveSession() {
   if (saveLocked || !diskAvailable) return false;
   const phase = state.sessionPhase || 'idle';
   const life = state.activeLife;
+  window.LifeChallenges?.observe(life);
   const data = {
     version: SAVE_VERSION,
     phase,
@@ -146,6 +147,7 @@ function saveSession() {
     if (next !== savedRaw) localStorage.setItem(SAVE_KEY, next);
     savedRaw = next;
     if (saveIssue === 'unavailable') saveIssue = '';
+    window.LifeChallenges?.refresh();
     return true;
   } catch {
     if (saveIssue !== 'unavailable') {
@@ -193,13 +195,27 @@ function updateSaveLobby() {
     : canExport ? toText('账户进度已保存。', 'Account progress saved.') : '');
 }
 
-function allowNewLife() {
+function allowNewLife(sameBirthReroll = false) {
+  // Check synchronously as well as on the storage event: another tab can save
+  // between a click and the delivery of that event.
+  function currentSave() {
+    if (!diskAvailable) return true;
+    try {
+      if (localStorage.getItem(SAVE_KEY) === savedRaw) return true;
+      reportSaveConflict();
+    } catch {
+      showToast(toText('暂时无法核对当前存档，请稍后再试。', 'Could not check the current save. Please try again.'));
+    }
+    return false;
+  }
   if (saveIssue === 'conflict') {
     updateSaveLobby();
     return false;
   }
+  if (!currentSave()) return false;
   if (saveIssue === 'corrupt') {
     if (!window.confirm(toText('保留恢复副本并开始新局？', 'Keep a recovery copy and start a new life?'))) return false;
+    if (!currentSave()) return false;
     try {
       localStorage.setItem(`${SAVE_KEY}_recovery_${Date.now()}`, savedRaw);
     } catch {
@@ -209,8 +225,8 @@ function allowNewLife() {
     saveLocked = false;
     saveIssue = '';
   }
-  if (state.activeLife && !state.activeLife.isDead && (state.sessionPhase === 'active' || state.simSubview === 'lobby')) {
-    return window.confirm(toText('新开一生会替换当前未完成的生命。继续吗？', 'Starting a new life replaces your unfinished life. Continue?'));
+  if (!sameBirthReroll && state.activeLife && !state.activeLife.isDead) {
+    return window.confirm(toText('新开一生会替换当前未完成的生命。继续吗？', 'Starting a new life replaces your unfinished life. Continue?')) && currentSave();
   }
   return true;
 }
@@ -228,6 +244,7 @@ function continueSavedLife() {
     renderV11BountyQuests();
     startStageAnimationLoop();
     scheduleNextTick();
+    window.playtestMetrics?.record('lifeResumed');
   }
   if (state.sessionPhase === 'ending') renderEndingReport(state.pastLives.find(record => record.id === life.recordId));
 }

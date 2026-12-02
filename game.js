@@ -4251,6 +4251,8 @@ function drawProceduralEncounterEntity(ctx, life, enemyX, enemyY, t) {
   ctx.restore();
 }
 
+let stageInViewport = true;
+
 function startStageAnimationLoop() {
   if (state.canvasAnimId) cancelAnimationFrame(state.canvasAnimId);
   if (!state.stageParticles.length) initStageParticles();
@@ -4266,7 +4268,7 @@ function startStageAnimationLoop() {
       state.canvasAnimId = null;
       return;
     }
-    if (!combatIsRunning() || ts < nextFrame - 1) {
+    if (!combatIsRunning() || (life.pendingDecision && !stageInViewport) || ts < nextFrame - 1) {
       state.canvasAnimId = requestAnimationFrame(renderFrame);
       return;
     }
@@ -4922,8 +4924,11 @@ function getCohortSurvivalAtProgress(curveType, infantMortality, progress0to1) {
 }
 
 // ==================== 16. INITIALIZE BIRTH OR NEXT GENERATION LINEAGE ====================
-function prepareBirthRegistration(forcedSpeciesId = null, isContinuingGeneration = false, relay = null) {
-  if (!allowNewLife()) return false;
+function prepareBirthRegistration(forcedSpeciesId = null, isContinuingGeneration = false, relay = null, options = {}) {
+  const previous = state.activeLife;
+  const isReroll = Boolean(previous && previous === options.rerollFrom && previous.species.id === forcedSpeciesId &&
+    state.sessionPhase === 'birthcard' && state.simSubview === 'birthcard');
+  if ((options.rerollFrom && !isReroll) || !allowNewLife(isReroll)) return false;
   stopSimTimer();
   if (relay) state.dynasty = relay;
   if (!isContinuingGeneration) {
@@ -5069,6 +5074,8 @@ function prepareBirthRegistration(forcedSpeciesId = null, isContinuingGeneration
     lineageExtinct: false
   };
 
+  const challengeId = isReroll ? previous.challengeRun?.id : options.challengeId;
+  if (challengeId) state.activeLife.challengeRun = {id: challengeId, stage: null};
   switchMainView('sim');
   switchSimSubview('birthcard');
   renderBirthRegistrationCard();
@@ -5289,6 +5296,11 @@ function startActiveSimulation() {
   renderV11BountyQuests();
   saveSession();
   scheduleNextTick();
+  if (window.matchMedia('(max-width: 639px)').matches) {
+    document.getElementById('paleoStageCanvas').scrollIntoView({ block: 'center', behavior: 'instant' });
+  }
+  window.playtestMetrics?.record('lifeStarted');
+  if (life.generation > 1) window.playtestMetrics?.record('nextGeneration');
 }
 
 function stopSimTimer() {
@@ -5453,6 +5465,7 @@ function resolveStageChoice(stageData, choice, ageStr, isAuto = false) {
   if (!life || life.isDead || !choice) return;
 
   life.decisionsMadeCount++;
+  if (!isAuto) window.playtestMetrics?.record('choiceMade');
 
   // Upgrade concrete anatomical organ if choice specifies organUpgrade!
   if (choice.organUpgrade && life.organLevels[choice.organUpgrade] !== undefined) {
@@ -5851,6 +5864,7 @@ function finishLife(survivedFull, causeText) {
   switchSimSubview('ending');
   saveSession();
   renderEndingReport(record);
+  window.playtestMetrics?.record('endingReached');
   playChord([392.00, 493.88, 587.33], 0.28, 'sine');
 }
 
@@ -5862,11 +5876,11 @@ function advanceToNextGeneration(evolveToNextSpecies = false, forcedSpecies = nu
     return;
   }
 
-  state.dynasty.generation = latest.generation + 1;
+  const childDynasty = {...state.dynasty, generation: latest.generation + 1};
 
   // Carry over inherited organ levels (each organ >= 1 carries over 1 to 2 levels to the child!)
   const parentOrgans = latest.organLevels || {};
-  state.dynasty.inheritedOrgans = {
+  childDynasty.inheritedOrgans = {
     jaws: Math.min(2, Math.ceil((parentOrgans.jaws || 0) * 0.65)),
     armor: Math.min(2, Math.ceil((parentOrgans.armor || 0) * 0.65)),
     lungs: Math.min(2, Math.ceil((parentOrgans.lungs || 0) * 0.65)),
@@ -5876,7 +5890,7 @@ function advanceToNextGeneration(evolveToNextSpecies = false, forcedSpecies = nu
   };
 
   // Carry over up to 2 top traits marked as [祖传]
-  state.dynasty.inheritedTraits = (latest.traits || []).slice(0, 2).map(tr => ({
+  childDynasty.inheritedTraits = (latest.traits || []).slice(0, 2).map(tr => ({
     ...tr,
     name: tr.name.includes('[祖传]') ? tr.name : `[祖传] ${tr.name}`
   }));
@@ -5886,12 +5900,12 @@ function advanceToNextGeneration(evolveToNextSpecies = false, forcedSpecies = nu
     const curIdx = SPECIES_DB.findIndex(s => s.id === latest.speciesId);
     const nextIdx = (curIdx + 1) % SPECIES_DB.length;
     nextSpeciesId = SPECIES_DB[nextIdx].id;
-    showToast(`🚀 宏演化跃迁成功！家族血脉在第 ${state.dynasty.generation} 世进化为「${SPECIES_DB[nextIdx].name}」！`);
-  } else {
-    showToast(`🧬 继承父母优良器官，正式开启家族【第 ${state.dynasty.generation} 世】！`);
   }
-
-  prepareBirthRegistration(nextSpeciesId, true);
+  if (prepareBirthRegistration(nextSpeciesId, true, childDynasty)) {
+    showToast(evolveToNextSpecies && !latest.isModernHuman
+      ? `🚀 宏演化跃迁成功！家族血脉在第 ${childDynasty.generation} 世进化为「${state.activeLife.species.name}」！`
+      : `🧬 继承父母优良器官，正式开启家族【第 ${childDynasty.generation} 世】！`);
+  }
 }
 
 function clampStat(v) {
@@ -6855,7 +6869,6 @@ function renderAtlasView() {
   grid.querySelectorAll('.atlas-play-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const spId = btn.getAttribute('data-play-species');
-      switchMainView('sim');
       prepareBirthRegistration(spId, false);
     });
   });
@@ -7407,7 +7420,10 @@ function initApp() {
     const pick = stars[Math.floor(Math.random() * stars.length)];
     prepareBirthRegistration(pick, false);
   });
-  document.getElementById('rerollBirthBtn').addEventListener('click', () => prepareBirthRegistration(state.activeLife.species.id, state.dynasty.generation > 1));
+  document.getElementById('rerollBirthBtn').addEventListener('click', () => {
+    const previous = state.activeLife;
+    if (previous) prepareBirthRegistration(previous.species.id, state.dynasty.generation > 1, null, {rerollFrom: previous});
+  });
   document.getElementById('confirmEnterLifeBtn').addEventListener('click', () => startActiveSimulation());
 
   // Toggle X-Ray Internal Anatomy View
@@ -8834,6 +8850,25 @@ function runDestinyRouletteBeforeChoice(stageData, chosen, ageStr, callback) {
   }, 65);
 }
 
+function steerTowardPickup(gl, w, h) {
+  let nearest = null;
+  let nearestDistance = Infinity;
+  for (const pickup of gl.collectibles) {
+    if (pickup.type === 'hazard') continue;
+    const dx = pickup.x - gl.px;
+    const dy = pickup.y - gl.py;
+    const distance = dx * dx + dy * dy;
+    if (distance < nearestDistance) {
+      nearest = pickup;
+      nearestDistance = distance;
+    }
+  }
+  if (nearest) {
+    gl.targetX = Math.max(90, Math.min(w - 90, nearest.x));
+    gl.targetY = Math.max(48, Math.min(h - 52, nearest.y));
+  }
+}
+
 // ==================== REAL-TIME STAGE GAMEPLAY OVERLAY RENDERER (CALLED EVERY FRAME ON CANVAS) ====================
 function updateAndDrawV10StageGameplay(ctx, w, h, life, t) {
   const gl = state.gameLoop;
@@ -8848,11 +8883,9 @@ function updateAndDrawV10StageGameplay(ctx, w, h, life, t) {
     }
     const ov = document.getElementById('skillCdOverlay' + k.toUpperCase());
     if (ov) {
+      ov.classList.toggle('hidden', sk.cd <= 0.05);
       if (sk.cd > 0.05) {
-        ov.classList.remove('hidden');
         setVisibleText(ov, sk.cd.toFixed(1) + 's');
-      } else {
-        ov.classList.add('hidden');
       }
     }
   });
@@ -8881,13 +8914,7 @@ function updateAndDrawV10StageGameplay(ctx, w, h, life, t) {
   }
 
   // 2. Auto-Pilot or Manual Target Steering
-  if (gl.autoPilot && gl.collectibles.length > 0) {
-    const good = gl.collectibles.find(c => c.type !== 'hazard');
-    if (good) {
-      gl.targetX = Math.max(120, Math.min(560, good.x));
-      gl.targetY = Math.max(65, Math.min(h - 65, good.y));
-    }
-  }
+  if (gl.autoPilot) steerTowardPickup(gl, w, h);
   const movement = hasRelic('rel_arch_feather') ? 0.112 : 0.08;
   gl.px += (gl.targetX - gl.px) * movement;
   gl.py += (gl.targetY - gl.py) * movement;
@@ -9119,13 +9146,18 @@ function bindV10GameEvents() {
     event.preventDefault();
     const gl = state.gameLoop;
     gl.autoPilot = false;
-    gl.targetX = Math.max(95, Math.min(720, gl.targetX + vector[0] * 45));
-    gl.targetY = Math.max(55, Math.min(305, gl.targetY + vector[1] * 45));
+    gl.targetX = Math.max(90, Math.min(stageCanvas.width - 90, gl.targetX + vector[0] * 45));
+    gl.targetY = Math.max(48, Math.min(stageCanvas.height - 52, gl.targetY + vector[1] * 45));
     updatePilotDisplay();
   });
 
   // Click also handles taps and leaves vertical scrolling available on touch screens.
   const stageCanvas = document.getElementById('paleoStageCanvas');
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(entries => {
+      stageInViewport = entries[entries.length - 1].isIntersecting;
+    }).observe(stageCanvas);
+  }
   stageCanvas.addEventListener('click', event => {
     if (!combatIsRunning()) return;
     const gl = state.gameLoop;
@@ -9137,8 +9169,8 @@ function bindV10GameEvents() {
       return;
     }
     gl.autoPilot = false;
-    gl.targetX = Math.max(95, Math.min(720, x));
-    gl.targetY = Math.max(50, Math.min(stageCanvas.height - 50, y));
+    gl.targetX = Math.max(90, Math.min(stageCanvas.width - 90, x));
+    gl.targetY = Math.max(48, Math.min(stageCanvas.height - 52, y));
     updatePilotDisplay();
     addStageSonarRipple(x, y, 'rgba(56, 189, 248, 0.85)');
   });
@@ -9573,7 +9605,7 @@ function renderV11CanvasMasterpieceEffects(ctx, w, h, life, t) {
     ctx.fillStyle = '#fde047';
     ctx.font = 'bold 12px Inter, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(translateText('⚠️ 首领必杀蓄力中！按 [空格] 或点右下【⚡极意弹反】反杀！'), w * 0.5, 36);
+    ctx.fillText(toText('首领蓄力！点舞台下方「弹反」或按空格', 'Incoming attack! Tap Parry below or press Space.'), w * 0.5, 36);
     ctx.restore();
 
     if (bt.timer <= 0) {
@@ -9694,8 +9726,19 @@ function startLobbyShowcaseCanvasLoop() {
   ];
   for (const item of showcaseSpecies) item.sp = SPECIES_DB.find(species => species.id === item.id);
 
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let inView = false;
+  let pendingFrame = 0;
+  function scheduleShowcase() {
+    if (inView && !document.hidden && !pendingFrame) pendingFrame = requestAnimationFrame(renderLobbyCanvas);
+    if ((!inView || document.hidden) && pendingFrame) {
+      cancelAnimationFrame(pendingFrame);
+      pendingFrame = 0;
+    }
+  }
   function renderLobbyCanvas(ts) {
-    if (!document.hidden && state.currentView === 'sim' && state.simSubview === 'lobby') {
+    pendingFrame = 0;
+    if (inView && !document.hidden && state.currentView === 'sim' && state.simSubview === 'lobby') {
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       if (width && height && (canvas.width !== width || canvas.height !== height)) {
@@ -9759,10 +9802,17 @@ function startLobbyShowcaseCanvasLoop() {
         ctx.font = '11px system-ui, sans-serif';
         ctx.fillText(toText(...item.time), cx, bottom - 8, cellWidth - 8);
       });
+      if (!reducedMotion.matches) scheduleShowcase();
     }
-    requestAnimationFrame(renderLobbyCanvas);
   }
-  requestAnimationFrame(renderLobbyCanvas);
+  new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting;
+    scheduleShowcase();
+  }).observe(canvas);
+  new ResizeObserver(scheduleShowcase).observe(canvas);
+  new MutationObserver(scheduleShowcase).observe(document.documentElement, {attributes: true, attributeFilter: ['lang']});
+  reducedMotion.addEventListener('change', scheduleShowcase);
+  document.addEventListener('visibilitychange', scheduleShowcase);
 }
 
 // Pop up 3-Choice Boss Loot Jackpot Modal when a Boss is defeated!
@@ -10067,10 +10117,7 @@ function renderV13NativeGameCanvasHUD(ctx, w, h, life, t) {
 
   // Update Notification Dot on Cultivation Button
   const dot = document.getElementById('cultNotifDot');
-  if (dot) {
-    if (gl.dnaPoints >= 1) dot.classList.remove('hidden');
-    else dot.classList.add('hidden');
-  }
+  if (dot) dot.classList.toggle('hidden', gl.dnaPoints < 1);
 
   // 1. Smooth Camera Zoom recovery
   if (gl.targetZoom && gl.targetZoom > 1.005) {
